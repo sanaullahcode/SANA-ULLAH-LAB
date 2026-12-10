@@ -1,0 +1,619 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'sanaullahbarakxai@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidUserPublic(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'organizationId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'organizationId', 'status', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role is string && data.role in ['analyst', 'investigator', 'admin']
+        && data.organizationId is string && isValidId(data.organizationId)
+        && data.status is string && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrganization(data, orgId) {
+      return data.keys().hasAll(['orgId', 'name', 'ownerId', 'planTier', 'monthlyQuota', 'usedThisMonth', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orgId', 'name', 'ownerId', 'planTier', 'monthlyQuota', 'usedThisMonth', 'createdAt', 'updatedAt'])
+        && data.orgId is string && data.orgId == orgId && isValidId(data.orgId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.planTier is string && data.planTier in ['starter', 'research', 'enterprise']
+        && data.monthlyQuota is int && data.monthlyQuota >= 1 && data.monthlyQuota <= 1000000
+        && data.usedThisMonth is int && data.usedThisMonth >= 0 && data.usedThisMonth <= data.monthlyQuota
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrgMember(data, memberId) {
+      return data.keys().hasAll(['uid', 'orgRole', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'orgRole', 'joinedAt'])
+        && data.uid is string && data.uid == memberId && isValidId(data.uid)
+        && data.orgRole is string && data.orgRole in ['analyst', 'investigator', 'admin']
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidCase(data, caseId) {
+      return data.keys().hasAll(['caseId', 'caseCode', 'title', 'organizationId', 'ownerId', 'status', 'priority', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['caseId', 'caseCode', 'title', 'description', 'organizationId', 'ownerId', 'status', 'priority', 'createdAt', 'updatedAt'])
+        && data.caseId is string && data.caseId == caseId && isValidId(data.caseId)
+        && data.caseCode is string && data.caseCode.size() >= 3 && data.caseCode.size() <= 32 && data.caseCode.matches('^CASE-[A-Z0-9\\-]+$')
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && data.organizationId is string && isValidId(data.organizationId)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.status is string && data.status in ['open', 'in_review', 'closed']
+        && data.priority is string && data.priority in ['low', 'medium', 'high', 'critical']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvidence(data, evidenceId) {
+      return data.keys().hasAll([
+        'evidenceId', 'evidenceCode', 'caseId', 'organizationId', 'ownerId',
+        'originalFilename', 'sanitizedStorageKey', 'mediaType', 'mimeType',
+        'byteSize', 'sha256Hash', 'integrityStatus', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+          'evidenceId', 'evidenceCode', 'caseId', 'organizationId', 'ownerId',
+          'originalFilename', 'sanitizedStorageKey', 'mediaType', 'mimeType',
+          'byteSize', 'sha256Hash', 'perceptualHash', 'integrityStatus', 'createdAt'
+        ])
+        && data.evidenceId is string && data.evidenceId == evidenceId && isValidId(data.evidenceId)
+        && data.evidenceCode is string && data.evidenceCode.size() >= 3 && data.evidenceCode.size() <= 32 && data.evidenceCode.matches('^EVD-[A-Z0-9\\-]+$')
+        && data.caseId is string && isValidId(data.caseId)
+        && data.organizationId is string && isValidId(data.organizationId)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.originalFilename is string && data.originalFilename.size() >= 1 && data.originalFilename.size() <= 255
+        && data.sanitizedStorageKey is string && data.sanitizedStorageKey.size() >= 1 && data.sanitizedStorageKey.size() <= 255 && data.sanitizedStorageKey.matches('^[a-zA-Z0-9_.\\-/]+$')
+        && data.mediaType is string && data.mediaType in ['image', 'video', 'audio']
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 100
+        && data.byteSize is int && data.byteSize > 0 && data.byteSize <= 524288000
+        && data.sha256Hash is string && data.sha256Hash.size() == 64 && data.sha256Hash.matches('^[a-f0-9]{64}$')
+        && (!('perceptualHash' in data) || (data.perceptualHash is string && data.perceptualHash.size() <= 128))
+        && data.integrityStatus is string && data.integrityStatus in ['verified', 'unverified']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCustodyEvent(data, eventId, evidenceId) {
+      return data.keys().hasAll(['eventId', 'evidenceId', 'actorId', 'action', 'details', 'sha256AtEvent', 'createdAt'])
+        && data.keys().hasOnly(['eventId', 'evidenceId', 'actorId', 'action', 'details', 'sha256AtEvent', 'createdAt'])
+        && data.eventId is string && data.eventId == eventId && isValidId(data.eventId)
+        && data.evidenceId is string && data.evidenceId == evidenceId && isValidId(data.evidenceId)
+        && data.actorId is string && isValidId(data.actorId)
+        && data.action is string && data.action in ['INGESTED', 'HASH_VERIFIED', 'ANALYZED', 'REPORT_EXPORTED', 'ACCESSED']
+        && data.details is string && data.details.size() >= 1 && data.details.size() <= 500
+        && data.sha256AtEvent is string && data.sha256AtEvent.size() == 64 && data.sha256AtEvent.matches('^[a-f0-9]{64}$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAnalysis(data, analysisId) {
+      return data.keys().hasAll([
+        'analysisId', 'evidenceId', 'caseId', 'organizationId', 'ownerId',
+        'engineModule', 'modelVersion', 'modelStatus', 'status',
+        'authenticityScore', 'calibratedConfidence', 'uncertaintyMargin',
+        'verdictLabel', 'limitations', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+          'analysisId', 'evidenceId', 'caseId', 'organizationId', 'ownerId',
+          'engineModule', 'modelVersion', 'modelStatus', 'status',
+          'authenticityScore', 'calibratedConfidence', 'uncertaintyMargin',
+          'verdictLabel', 'limitations', 'summary', 'inferenceTimeMs', 'createdAt'
+        ])
+        && data.analysisId is string && data.analysisId == analysisId && isValidId(data.analysisId)
+        && data.evidenceId is string && isValidId(data.evidenceId)
+        && data.caseId is string && isValidId(data.caseId)
+        && data.organizationId is string && isValidId(data.organizationId)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.engineModule is string && data.engineModule in ['image', 'video', 'audio', 'multimodal']
+        && data.modelVersion is string && data.modelVersion.size() >= 1 && data.modelVersion.size() <= 64
+        && data.modelStatus is string && data.modelStatus in ['baseline', 'pretrained', 'calibrated']
+        && data.status is string && data.status in ['queued', 'completed', 'failed']
+        && data.authenticityScore is number && data.authenticityScore >= 0.0 && data.authenticityScore <= 1.0
+        && data.calibratedConfidence is number && data.calibratedConfidence >= 0.0 && data.calibratedConfidence <= 1.0
+        && data.uncertaintyMargin is number && data.uncertaintyMargin >= 0.0 && data.uncertaintyMargin <= 1.0
+        && data.verdictLabel is string && data.verdictLabel in ['low_risk', 'inconclusive', 'elevated_risk', 'high_risk']
+        && data.limitations is string && data.limitations.size() >= 1 && data.limitations.size() <= 1000
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 1500))
+        && (!('inferenceTimeMs' in data) || (data.inferenceTimeMs is number && data.inferenceTimeMs >= 0))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAnalysisArtifact(data, artifactId, analysisId) {
+      return data.keys().hasAll(['artifactId', 'analysisId', 'ownerId', 'signalList', 'createdAt'])
+        && data.keys().hasOnly(['artifactId', 'analysisId', 'ownerId', 'signalList', 'metadataSummary', 'createdAt'])
+        && data.artifactId is string && data.artifactId == artifactId && isValidId(data.artifactId)
+        && data.analysisId is string && data.analysisId == analysisId && isValidId(data.analysisId)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.signalList is list && data.signalList.size() <= 16
+        && (data.signalList.size() == 0 || data.signalList[0] is string)
+        && (!('metadataSummary' in data) || data.metadataSummary is map)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidApiKey(data, keyId) {
+      return data.keys().hasAll(['keyId', 'organizationId', 'ownerId', 'label', 'keyPrefix', 'keySha256', 'status', 'createdAt'])
+        && data.keys().hasOnly(['keyId', 'organizationId', 'ownerId', 'label', 'keyPrefix', 'keySha256', 'status', 'createdAt'])
+        && data.keyId is string && data.keyId == keyId && isValidId(data.keyId)
+        && data.organizationId is string && isValidId(data.organizationId)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.label is string && data.label.size() >= 2 && data.label.size() <= 80
+        && data.keyPrefix is string && data.keyPrefix.size() >= 6 && data.keyPrefix.size() <= 24
+        && data.keySha256 is string && data.keySha256.size() == 64 && data.keySha256.matches('^[a-f0-9]{64}$')
+        && data.status is string && data.status in ['active', 'revoked']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['logId', 'actorId', 'organizationId', 'action', 'resourceType', 'resourceId', 'outcome', 'createdAt'])
+        && data.keys().hasOnly(['logId', 'actorId', 'organizationId', 'action', 'resourceType', 'resourceId', 'outcome', 'createdAt'])
+        && data.logId is string && data.logId == logId && isValidId(data.logId)
+        && data.actorId is string && isValidId(data.actorId)
+        && data.organizationId is string && isValidId(data.organizationId)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.resourceType is string && data.resourceType in ['user', 'organization', 'case', 'evidence', 'analysis', 'report', 'system']
+        && data.resourceId is string && data.resourceId.size() >= 1 && data.resourceId.size() <= 128
+        && data.outcome is string && data.outcome in ['success', 'denied', 'error']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidModelRegistry(data, modelId) {
+      return data.keys().hasAll(['modelId', 'name', 'modality', 'architecture', 'version', 'status', 'cpuCompatible', 'updatedAt'])
+        && data.keys().hasOnly(['modelId', 'name', 'modality', 'architecture', 'version', 'status', 'cpuCompatible', 'updatedAt'])
+        && data.modelId is string && data.modelId == modelId && isValidId(data.modelId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.modality is string && data.modality in ['image', 'video', 'audio', 'multimodal']
+        && data.architecture is string && data.architecture.size() >= 2 && data.architecture.size() <= 120
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
+        && data.status is string && data.status in ['baseline', 'pretrained', 'pending_research']
+        && data.cpuCompatible is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Connection Health Probe Collection (Read-Only Non-Sensitive)
+    // =========================================================================
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // =========================================================================
+    // Admin Registry Collection
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Users & Isolated PII Subcollection
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserPublic(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().role == 'analyst' && incoming().status == 'active')
+        );
+
+      allow update: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserPublic(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().organizationId == existing().organizationId
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(docId)
+          && isOwner(userId)
+          && docId == 'info'
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId)
+          && (isOwner(userId) || isAdmin())
+          && docId == 'info'
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email']);
+        allow delete: if isValidId(userId) && isAdmin();
+      }
+    }
+
+    // =========================================================================
+    // Multi-Tenant Organizations & Members
+    // =========================================================================
+    match /organizations/{orgId} {
+      allow get: if isValidId(orgId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          existing().ownerId == request.auth.uid ||
+          exists(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid))
+        ))
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+
+      allow create: if isValidId(orgId)
+        && isSignedIn()
+        && isValidOrganization(incoming(), orgId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (incoming().planTier == 'starter' && incoming().usedThisMonth == 0));
+
+      allow update: if isValidId(orgId)
+        && isSignedIn()
+        && isValidOrganization(incoming(), orgId)
+        && incoming().orgId == existing().orgId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'usedThisMonth', 'updatedAt'])
+            && incoming().planTier == existing().planTier
+            && incoming().monthlyQuota == existing().monthlyQuota
+          )
+        );
+
+      allow delete: if isValidId(orgId) && isAdmin();
+
+      match /members/{memberId} {
+        allow get: if isValidId(orgId) && isValidId(memberId) && (
+          isAdmin() ||
+          isOwner(memberId) ||
+          (isSignedIn() && get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid)
+        );
+        allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+        allow create: if isValidId(orgId) && isValidId(memberId)
+          && isSignedIn()
+          && isValidOrgMember(incoming(), memberId)
+          && incoming().joinedAt == request.time
+          && existsAfter(/databases/$(database)/documents/organizations/$(orgId))
+          && (
+            isAdmin() ||
+            getAfter(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid ||
+            (isOwner(memberId) && incoming().orgRole == 'analyst')
+          );
+        allow update: if isValidId(orgId) && isValidId(memberId)
+          && isSignedIn()
+          && isValidOrgMember(incoming(), memberId)
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid
+          );
+        allow delete: if isValidId(orgId) && isValidId(memberId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid)
+        );
+      }
+    }
+
+    // =========================================================================
+    // Investigation Cases
+    // =========================================================================
+    match /cases/{caseId} {
+      allow get: if isValidId(caseId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+
+      allow create: if isValidId(caseId)
+        && isSignedIn()
+        && isValidCase(incoming(), caseId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/organizations/$(incoming().organizationId));
+
+      allow update: if isValidId(caseId)
+        && isSignedIn()
+        && isValidCase(incoming(), caseId)
+        && incoming().caseId == existing().caseId
+        && incoming().caseCode == existing().caseCode
+        && incoming().organizationId == existing().organizationId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && existing().status != 'closed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'status', 'priority', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(caseId) && isAdmin();
+    }
+
+    // =========================================================================
+    // Digital Evidence Items (Immutable Core Record) & Chain of Custody
+    // =========================================================================
+    match /evidence/{evidenceId} {
+      allow get: if isValidId(evidenceId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+
+      allow create: if isValidId(evidenceId)
+        && isSignedIn()
+        && isValidEvidence(incoming(), evidenceId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/cases/$(incoming().caseId))
+        && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/cases/$(incoming().caseId)).data.ownerId == request.auth.uid
+        );
+
+      // Core cryptographic evidence attributes are immutable once ingested; only integrityStatus may be updated by owner/admin
+      allow update: if isValidId(evidenceId)
+        && isSignedIn()
+        && isValidEvidence(incoming(), evidenceId)
+        && incoming().evidenceId == existing().evidenceId
+        && incoming().evidenceCode == existing().evidenceCode
+        && incoming().caseId == existing().caseId
+        && incoming().organizationId == existing().organizationId
+        && incoming().ownerId == existing().ownerId
+        && incoming().originalFilename == existing().originalFilename
+        && incoming().sanitizedStorageKey == existing().sanitizedStorageKey
+        && incoming().mediaType == existing().mediaType
+        && incoming().mimeType == existing().mimeType
+        && incoming().byteSize == existing().byteSize
+        && incoming().sha256Hash == existing().sha256Hash
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['integrityStatus', 'perceptualHash'])
+          )
+        );
+
+      allow delete: if isValidId(evidenceId) && isAdmin();
+
+      match /custodyEvents/{eventId} {
+        allow get: if isValidId(evidenceId) && isValidId(eventId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/evidence/$(evidenceId)).data.ownerId == request.auth.uid)
+        );
+        allow list: if isValidId(evidenceId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/evidence/$(evidenceId)).data.ownerId == request.auth.uid)
+        );
+        allow create: if isValidId(evidenceId) && isValidId(eventId)
+          && isSignedIn()
+          && isValidCustodyEvent(incoming(), eventId, evidenceId)
+          && incoming().actorId == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/evidence/$(evidenceId))
+          && (
+            isAdmin() ||
+            getAfter(/databases/$(database)/documents/evidence/$(evidenceId)).data.ownerId == request.auth.uid
+          );
+        // Append-only: never mutate or delete chain-of-custody records
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // Forensic Analysis Records
+    // =========================================================================
+    match /analyses/{analysisId} {
+      allow get: if isValidId(analysisId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+
+      allow create: if isValidId(analysisId)
+        && isSignedIn()
+        && isValidAnalysis(incoming(), analysisId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/evidence/$(incoming().evidenceId))
+        && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/evidence/$(incoming().evidenceId)).data.ownerId == request.auth.uid
+        );
+
+      allow update: if isValidId(analysisId)
+        && isSignedIn()
+        && isValidAnalysis(incoming(), analysisId)
+        && incoming().analysisId == existing().analysisId
+        && incoming().evidenceId == existing().evidenceId
+        && incoming().caseId == existing().caseId
+        && incoming().organizationId == existing().organizationId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && existing().status == 'queued'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'authenticityScore', 'calibratedConfidence',
+              'uncertaintyMargin', 'verdictLabel', 'limitations', 'summary', 'inferenceTimeMs'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(analysisId) && isAdmin();
+
+      match /artifacts/{artifactId} {
+        allow get: if isValidId(analysisId) && isValidId(artifactId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/analyses/$(analysisId)).data.ownerId == request.auth.uid)
+        );
+        allow list: if isValidId(analysisId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/analyses/$(analysisId)).data.ownerId == request.auth.uid)
+        );
+        allow create: if isValidId(analysisId) && isValidId(artifactId)
+          && isSignedIn()
+          && isValidAnalysisArtifact(incoming(), artifactId, analysisId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/analyses/$(analysisId))
+          && (
+            isAdmin() ||
+            getAfter(/databases/$(database)/documents/analyses/$(analysisId)).data.ownerId == request.auth.uid
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // SaaS Tenant API Keys (Prefix + SHA-256 Only)
+    // =========================================================================
+    match /apiKeys/{keyId} {
+      allow get: if isValidId(keyId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid);
+
+      allow create: if isValidId(keyId)
+        && isSignedIn()
+        && isValidApiKey(incoming(), keyId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/organizations/$(incoming().organizationId));
+
+      allow update: if isValidId(keyId)
+        && isSignedIn()
+        && isValidApiKey(incoming(), keyId)
+        && incoming().keyId == existing().keyId
+        && incoming().organizationId == existing().organizationId
+        && incoming().ownerId == existing().ownerId
+        && incoming().keyPrefix == existing().keyPrefix
+        && incoming().keySha256 == existing().keySha256
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+            && incoming().status == 'revoked'
+          )
+        );
+
+      allow delete: if isValidId(keyId) && (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
+    }
+
+    // =========================================================================
+    // Append-Only Security Audit Logs
+    // =========================================================================
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().actorId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().actorId == request.auth.uid);
+
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && isValidAuditLog(incoming(), logId)
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // Versioned Model Registry
+    // =========================================================================
+    match /modelRegistry/{modelId} {
+      allow get: if isValidId(modelId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(modelId)
+        && isAdmin()
+        && isValidModelRegistry(incoming(), modelId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(modelId) && isAdmin();
+    }
+  }
+}

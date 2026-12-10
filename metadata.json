@@ -1,0 +1,6 @@
+{
+  "name": "TruthLens AI",
+  "description": "Multimodal AI Digital Forensics and Media Authenticity Intelligence Platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
